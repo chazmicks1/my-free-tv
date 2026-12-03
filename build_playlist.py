@@ -3,82 +3,105 @@ from pathlib import Path
 from urllib.request import urlopen
 from urllib.parse import urlsplit
 
-SOURCE = "https://raw.githubusercontent.com/nexonic-technologies/nexonic-iptv/main/playlists/countries/us.m3u"
+BASE = "https://raw.githubusercontent.com/nexonic-technologies/nexonic-iptv/main/playlists/"
 OUTPUT = Path("public/my-free-tv.m3u")
 
 def attr(line, key):
-    match = re.search(r'\b' + key + r'="([^"]*)"', line)
+    match = re.search(r'\b' + re.escape(key) + r'="([^"]*)"', line)
     return match.group(1) if match else ""
 
-with urlopen(SOURCE, timeout=60) as response:
-    raw = response.read().decode("utf-8-sig")
+def read_playlist(url):
+    with urlopen(url, timeout=60) as response:
+        raw = response.read().decode("utf-8-sig")
 
-if not raw.startswith("#EXTM3U"):
-    raise ValueError("Invalid source playlist")
+    if not raw.startswith("#EXTM3U"):
+        raise ValueError("Invalid playlist")
+
+    info = None
+    for line in raw.splitlines():
+        line = line.strip()
+        if line.startswith("#EXTINF:"):
+            info = line
+        elif line and not line.startswith("#") and info:
+            yield info, line
+            info = None
+
+def channel_id(meta):
+    return attr(meta, "tvg-id").split("@")[0].lower()
+
+categories = {}
+
+review_url = "https://iptv-org.github.io/iptv/languages/eng.m3u"
+
+if Path("sources-review.txt").exists():
+    sources = Path("sources-review.txt").read_text().splitlines()
+    if review_url in [s.strip() for s in sources]:
+        try:
+            for meta, url in read_playlist(review_url):
+                key = channel_id(meta)
+                if key:
+                    categories[key] = attr(meta, "group-title")
+            print("Review metadata loaded:", len(categories))
+        except Exception as error:
+            print("Optional review source unavailable:", error)
 
 channels = []
 seen = set()
-info = None
+seen_urls = set()
 
-for line in raw.splitlines():
-    line = line.strip()
+for source in ["countries/us.m3u", "all.m3u"]:
+    for meta, url in read_playlist(BASE + source):
 
-    if line.startswith("#EXTINF:"):
-        info = line
-        continue
+        if attr(meta, "x-tier").lower() not in ("", "official"):
+            continue
 
-    if not line or line.startswith("#") or not info:
-        continue
+        if "english" not in attr(meta, "tvg-language").lower():
+            continue
 
-    meta, info = info, None
+        parsed = urlsplit(url)
 
-    if attr(meta, "x-tier").lower() not in ("", "official"):
-        continue
+        if parsed.scheme not in ("http", "https"):
+            continue
+        if not parsed.hostname or parsed.username or parsed.password:
+            continue
 
-    if attr(meta, "tvg-country") != "US":
-        continue
+        name = attr(meta, "tvg-name") or meta.rsplit(",", 1)[-1]
+        country = attr(meta, "tvg-country")
+        key = channel_id(meta) or (name.lower() + country)
 
-    if "english" not in attr(meta, "tvg-language").lower():
-        continue
+        if key in seen or url in seen_urls:
+            continue
 
-    url = urlsplit(line)
-    if url.scheme not in ("http", "https") or not url.hostname:
-        continue
-    if url.username or url.password:
-        continue
+        seen.add(key)
+        seen_urls.add(url)
 
-    name = attr(meta, "tvg-name") or meta.rsplit(",", 1)[-1]
-    key = attr(meta, "tvg-id").split("@")[0] or name.lower()
+        category = (categories.get(channel_id(meta), "") + " " + attr(meta, "group-title") + " " + name).lower()
 
-    if key in seen:
-        continue
-    seen.add(key)
+        if re.search(r"\b(arizona|phoenix|tucson|ksaz|knxv|kpho|ktvk|kpnx)\b", category):
+            group = "01 Arizona and Local"
+        elif "sport" in category:
+            group = "02 Sports"
+        elif "movie" in category:
+            group = "03 Movies"
+        elif "comedy" in category:
+            group = "04 Comedy"
+        elif re.search(r"classic|retro|vintage", category):
+            group = "05 Classic TV"
+        elif "news" in category or "weather" in category:
+            group = "06 News"
+        elif "document" in category or "science" in category:
+            group = "07 Documentaries"
+        elif country == "US":
+            group = "08 USA Television"
+        else:
+            group = "09 International English"
 
-    category = attr(meta, "group-title").lower()
+        if 'group-title="' in meta:
+            meta = re.sub(r'group-title="[^"]*"', f'group-title="{group}"', meta)
+        else:
+            meta = meta.replace(",", f' group-title="{group}",', 1)
 
-    if re.search(r"\b(arizona|phoenix|tucson|mesa|chandler|scottsdale|KSAZ|KNXV|KPHO|KTVK|KPNX)\b", name, re.I):
-        group = "01 Arizona and Local"
-    elif "sport" in category:
-        group = "02 Sports"
-    elif "movie" in category:
-        group = "03 Movies"
-    elif "comedy" in category:
-        group = "04 Comedy"
-    elif re.search(r"classic|retro|vintage", name, re.I):
-        group = "05 Classic TV"
-    elif "news" in category or "weather" in category:
-        group = "06 News"
-    elif "document" in category or "science" in category:
-        group = "07 Documentaries"
-    else:
-        group = "08 USA Television"
-
-    if 'group-title="' in meta:
-        meta = re.sub(r'group-title="[^"]*"', f'group-title="{group}"', meta)
-    else:
-        meta = meta.replace(",", f' group-title="{group}",', 1)
-
-    channels.append((group, name.lower(), meta, line))
+        channels.append((group, name.lower(), meta, url))
 
 if not channels:
     raise ValueError("No eligible channels found")
