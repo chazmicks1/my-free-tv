@@ -1,0 +1,41 @@
+name: Update My Free TV
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 13 * * *"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Generate IPTV playlist
+        run: python3 build_playlist.py
+
+      - name: Upload playlist
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - name: Publish playlist
+        uses: actions/deploy-pages@v4
