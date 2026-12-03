@@ -114,3 +114,97 @@ OUTPUT.write_text(
 )
 
 print(f"Playlist generated: {len(channels)} channels")
+
+# VERSION 3.0 - Additional channels and EPG
+
+ATLAS = "https://broadcastatlas.com/official.m3u"
+EPG = "https://broadcastatlas.com/guide.xml"
+
+added = 0
+
+try:
+    extra = list(read_playlist(ATLAS))
+
+    for meta, url in extra:
+        parsed = urlsplit(url)
+
+        if parsed.scheme not in ("http", "https"):
+            continue
+        if not parsed.hostname or parsed.username or parsed.password:
+            continue
+
+        if attr(meta, "radio").lower() == "true":
+            continue
+        if attr(meta, "is-audio").lower() == "true":
+            continue
+
+        name = attr(meta, "tvg-name") or meta.rsplit(",", 1)[-1]
+        country = attr(meta, "tvg-country")
+        key = channel_id(meta) or (name.lower() + country)
+
+        if key in seen or url in seen_urls:
+            continue
+
+        category = (
+            attr(meta, "group-title") + " " +
+            categories.get(channel_id(meta), "")
+        ).lower()
+
+        language = attr(meta, "tvg-language").lower()
+        english = (
+            "english" in language or
+            language in ("en", "eng") or
+            channel_id(meta) in categories
+        )
+
+        if not english:
+            group = "10 Worldwide and Other Languages"
+        elif "sport" in category:
+            group = "02 Sports"
+        elif "movie" in category:
+            group = "03 Movies"
+        elif "comedy" in category:
+            group = "04 Comedy"
+        elif "classic" in category:
+            group = "05 Classic TV"
+        elif "news" in category or "weather" in category:
+            group = "06 News"
+        elif "document" in category or "science" in category:
+            group = "07 Documentaries"
+        elif country == "US":
+            group = "08 USA Television"
+        else:
+            group = "09 International English"
+
+        if 'group-title="' in meta:
+            meta = re.sub(
+                r'group-title="[^"]*"',
+                f'group-title="{group}"',
+                meta
+            )
+        else:
+            meta = meta.replace(
+                ",", f' group-title="{group}",', 1
+            )
+
+        channels.append((group, name.lower(), meta, url))
+        seen.add(key)
+        seen_urls.add(url)
+        added += 1
+
+except Exception as error:
+    print("Additional source unavailable:", error)
+
+channels.sort()
+
+OUTPUT.write_text(
+    f'#EXTM3U x-tvg-url="{EPG}"\n' +
+    "\n".join(
+        m + "\n" + u for _, _, m, u in channels
+    ) + "\n",
+    encoding="utf-8"
+)
+
+print(f"Additional channels added: {added}")
+print(f"FINAL CHANNEL COUNT: {len(channels)}")
+print(f"EPG configured: {EPG}")
